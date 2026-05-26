@@ -1,5 +1,8 @@
 """SkillRegistry: 启动时扫描 definitions/, 加载所有 SKILL.md, 全局单例.
 
+技能统一管理器，程序启动一次性扫描读取全部技能文件，统一收纳、查询、管理所有技能，全局只存一份数据。    
+把全部技能整理成统一清单，发给路由 AI，让 AI 判断用户问题该分配哪个技能处理
+
 设计:
   - 文件布局: app/skills/definitions/<skill_name>/SKILL.md
   - 进程级 lru_cache 单例 (启动时加载一次, 后续从内存取)
@@ -25,7 +28,7 @@ GENERIC_SKILL_NAME = "generic_oncall"
 
 
 class SkillRegistry:
-    """加载和管理所有 Skill."""
+    """加载和管理所有 Skill.把所有技能存到字典里，按技能名称索引，方便随时调取使用"""
 
     def __init__(self, skills: Dict[str, Skill]) -> None:
         self._skills = skills

@@ -20,7 +20,6 @@ param(
     [switch]$NoMcp,
     [switch]$NoMilvus,
     [switch]$NoRedis,
-    [switch]$NoWebSearch,
     [switch]$Stop
 )
 
@@ -179,116 +178,6 @@ function Start-PythonServer {
     }
 }
 
-function Start-OpenWebSearchDocker {
-    param(
-        [int]$Port
-    )
-    if (-not (Test-DockerCompose)) {
-        Write-Host "[warn] Docker Compose is not available. Try local npm fallback for open-webSearch." -ForegroundColor Yellow
-        return $false
-    }
-
-    $oldOpenWebSearchPort = $env:OPEN_WEBSEARCH_PORT
-    $env:OPEN_WEBSEARCH_PORT = "$Port"
-    try {
-        Write-Host "[build] docker compose build --progress plain open-websearch..." -ForegroundColor Cyan
-        docker compose build --progress plain open-websearch
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "[warn] docker compose build failed for open-webSearch, exit=$LASTEXITCODE" -ForegroundColor Yellow
-            return $false
-        }
-        Write-Host "[start] docker compose up -d --no-build open-websearch..." -ForegroundColor Cyan
-        docker compose up -d --no-build open-websearch
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "[warn] docker compose up failed for open-webSearch, exit=$LASTEXITCODE" -ForegroundColor Yellow
-            return $false
-        }
-    } catch {
-        Write-Host "[warn] Docker open-webSearch startup failed: $($_.Exception.Message)" -ForegroundColor Yellow
-        return $false
-    } finally {
-        if ($null -eq $oldOpenWebSearchPort) {
-            Remove-Item Env:\OPEN_WEBSEARCH_PORT -ErrorAction SilentlyContinue
-        } else {
-            $env:OPEN_WEBSEARCH_PORT = $oldOpenWebSearchPort
-        }
-    }
-
-    return (Wait-TcpPort -Name "open-webSearch" -HostName "127.0.0.1" -Port $Port -TimeoutSec 120)
-}
-
-function Start-OpenWebSearchDaemon {
-    $openWebSearchRoot = Join-Path $ProjectRoot "open-webSearch-main"
-    if (-not (Test-Path (Join-Path $openWebSearchRoot "package.json"))) {
-        Write-Host "[skip] open-webSearch project not found: $openWebSearchRoot" -ForegroundColor DarkYellow
-        return
-    }
-
-    $baseUrl = Get-EnvValue -Name "OPEN_WEBSEARCH_BASE_URL" -DefaultValue "http://127.0.0.1:3210"
-    $port = Get-PortFromUrl -Url $baseUrl -DefaultPort 3210
-    if (Test-TcpPort -HostName "127.0.0.1" -Port $port) {
-        Write-Host "[skip] open-webSearch already listening on port $port" -ForegroundColor DarkYellow
-        return
-    }
-
-    if (Start-OpenWebSearchDocker -Port $port) {
-        return
-    }
-
-    Write-Host "[warn] Falling back to local npm for open-webSearch." -ForegroundColor Yellow
-
-    $nodeModules = Join-Path $openWebSearchRoot "node_modules"
-    if (-not (Test-Path $nodeModules)) {
-        if (-not (Invoke-Npm -Arguments @("ci") -WorkingDirectory $openWebSearchRoot -Name "open-webSearch install")) {
-            Write-Host "[warn] open-webSearch dependencies missing. Run npm ci in $openWebSearchRoot." -ForegroundColor Yellow
-            return
-        }
-    }
-
-    $entry = Join-Path $openWebSearchRoot "build\index.js"
-    if (-not (Test-Path $entry)) {
-        if (-not (Invoke-Npm -Arguments @("run", "build") -WorkingDirectory $openWebSearchRoot -Name "open-webSearch build")) {
-            Write-Host "[warn] open-webSearch build missing. Run npm run build in $openWebSearchRoot." -ForegroundColor Yellow
-            return
-        }
-    }
-
-    $npm = Get-NpmCommand
-    if (-not $npm) {
-        Write-Host "[warn] npm not found. Skip open-webSearch daemon." -ForegroundColor Yellow
-        return
-    }
-
-    $outLog = Join-Path $LogDir "open-websearch.out.log"
-    $errLog = Join-Path $LogDir "open-websearch.err.log"
-    Write-Host "[start] open-webSearch daemon (port $port)..." -ForegroundColor Cyan
-    Start-Process -FilePath $npm `
-        -ArgumentList @("run", "serve", "--", "--host", "127.0.0.1", "--port", "$port") `
-        -WindowStyle Hidden `
-        -WorkingDirectory $openWebSearchRoot `
-        -RedirectStandardOutput $outLog `
-        -RedirectStandardError $errLog
-
-    $ok = Wait-TcpPort -Name "open-webSearch" -HostName "127.0.0.1" -Port $port -TimeoutSec 30
-    if (-not $ok) {
-        Write-Host "       stdout: $outLog" -ForegroundColor Yellow
-        Write-Host "       stderr: $errLog" -ForegroundColor Yellow
-    }
-}
-
-function Stop-OpenWebSearchDocker {
-    if (-not (Test-DockerCompose)) {
-        return
-    }
-    try {
-        docker compose stop open-websearch | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "[stop] docker compose service open-websearch" -ForegroundColor DarkYellow
-        }
-    } catch {
-    }
-}
-
 function Stop-PortProcess {
     param(
         [int]$Port
@@ -334,7 +223,6 @@ function Test-HttpReady {
 
 if ($Stop) {
     Write-Host "[stop] stopping multi_agent services..." -ForegroundColor Yellow
-    Stop-OpenWebSearchDocker
     Get-CimInstance Win32_Process | Where-Object {
         $_.CommandLine -and (
             $_.CommandLine -like "*$ProjectRoot*" -or
@@ -348,8 +236,7 @@ if ($Stop) {
         } catch {
         }
     }
-    $openWebSearchStopPort = Get-PortFromUrl -Url (Get-EnvValue -Name "OPEN_WEBSEARCH_BASE_URL" -DefaultValue "http://127.0.0.1:3210") -DefaultPort 3210
-    8005,8006,8008,8009,8011,9900,$openWebSearchStopPort | ForEach-Object {
+    8005,8008,8009,8011,9900 | ForEach-Object {
         Stop-PortProcess -Port $_
     }
     Write-Host "[stop] done" -ForegroundColor Green
@@ -408,15 +295,8 @@ if (-not $NoRedis) {
     Write-Host "[skip] Redis auto-start disabled by -NoRedis" -ForegroundColor DarkYellow
 }
 
-if (-not $NoWebSearch) {
-    Start-OpenWebSearchDaemon
-} else {
-    Write-Host "[skip] open-webSearch auto-start disabled by -NoWebSearch" -ForegroundColor DarkYellow
-}
-
 if (-not $NoMcp) {
     Start-PythonServer -Name "system_server" -Script "$ProjectRoot\mcp_servers\system_server.py" -Port 8005
-    Start-PythonServer -Name "websearch_server" -Script "$ProjectRoot\mcp_servers\websearch_server.py" -Port 8006
     Start-PythonServer -Name "winlog_server" -Script "$ProjectRoot\mcp_servers\winlog_server.py" -Port 8008
     Start-PythonServer -Name "network_server" -Script "$ProjectRoot\mcp_servers\network_server.py" -Port 8009
     Start-PythonServer -Name "docker_server" -Script "$ProjectRoot\mcp_servers\docker_server.py" -Port 8011

@@ -16,6 +16,7 @@ ErrorKind = Literal["transient", "llm_recoverable", "user_fixable", "tool_unavai
 
 
 @dataclass(frozen=True)
+#表示 harness 做出的决策结果
 class HarnessDecision:
     action: HarnessAction
     reason: str
@@ -475,13 +476,13 @@ class AgentHarness:
         if self._has_repeated_steps(past_steps):
             return HarnessDecision(action="force_report", reason="repeated_steps_detected", data={"repeat_window": 3})
 
-        plan_remaining = max(0, len(plan) - 1)
+        plan_remaining = max(0, len(plan) - 1) #剩余步骤数, 不含当前正在执行的这一步
         if (
             settings.agent_replanner_fast_path_threshold > 0
             and plan_remaining >= settings.agent_replanner_fast_path_threshold
             and not self._last_step_failed(past_steps)
             and iteration < self.max_agent_steps() - 1
-        ):
+        ): #步骤充足时省 LLM 调用，快到结尾时再让 LLM 精心规划
             next_plan = list(plan[1:])
             return HarnessDecision(action="continue_fast_path", reason="fast_path", data={"next_plan": next_plan, "remaining": len(next_plan)})
 
@@ -586,7 +587,7 @@ class AgentHarness:
         }
 
     # ---- 内部工具 ----
-
+    #判断上一步是否出错
     def _last_step_failed(self, past_steps: list[Any]) -> bool:
         if not past_steps:
             return False
@@ -596,7 +597,7 @@ class AgentHarness:
             return False
         head = str(result or "")[:80]
         return head.startswith("[执行失败") or head.startswith("[超过最大步数")
-
+    #重复步骤检测：取最近三步，生成文本特征指纹，指纹全同即判定循环
     def _has_repeated_steps(self, past_steps: list[Any]) -> bool:
         if len(past_steps) < 3:
             return False

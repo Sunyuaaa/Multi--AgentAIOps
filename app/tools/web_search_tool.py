@@ -1,34 +1,24 @@
-"""WebSearch MCP server.
+"""联网搜索本地工具.
 
-仅做硬约束 (黑名单 / 脱敏 / 限频), provider 实现复用 app.core.web_search.
-独立进程, 通过 streamable-http 暴露给主应用.
+复用 app.core.web_search 的 provider 实现, 加黑名单/脱敏/限频三层硬约束.
+作为本地 @tool 直接注册, 无需额外 MCP 进程.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import sys
 import time
-from pathlib import Path
 from typing import List
 
-from dotenv import load_dotenv
-from fastmcp import FastMCP
+from langchain_core.tools import tool
 from loguru import logger
 
-# 让独立进程也能 import app.core.web_search
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-load_dotenv()
-
-from app.core.web_search import format_results, get_provider, search  # noqa: E402
-
-mcp = FastMCP(name="WebSearchServer")
-
+from app.core.web_search import format_results, get_provider, search
 
 # ============================================================
 # 硬约束: 黑名单 / 限频 / 脱敏
 # ============================================================
+
 _BLOCKED_KEYWORDS = (
     "动漫", "漫画", "电影", "电视剧", "番剧", "小说", "二次元",
     "游戏", "刀剑神域", "原神", "崩坏",
@@ -81,16 +71,19 @@ def _check_rate_limit() -> str:
 # ============================================================
 # Tool
 # ============================================================
-@mcp.tool(
-    name="web_search",
-    description=(
-        "联网搜索互联网, 获取官方文档/技术资料/错误码说明等外部知识。"
-        "仅用于 OnCall 运维诊断, 严禁用于娱乐/八卦/隐私查询; "
-        "query 必须脱敏, 不能含 IP / token / 手机号 / 身份证等敏感信息。"
-    ),
-)
-def web_search(query: str, max_results: int = 5) -> str:
-    """联网搜索, 受黑名单 / 脱敏 / 限频三层硬约束保护."""
+
+@tool
+async def web_search(query: str, max_results: int = 5) -> str:
+    """联网搜索互联网, 获取官方文档/技术资料/错误码说明等外部知识.
+    仅用于 OnCall 运维诊断, 严禁用于娱乐/八卦/隐私查询;
+    query 必须脱敏, 不能含 IP / token / 手机号 / 身份证等敏感信息.
+
+    Args:
+        query: 搜索关键词 (最多 200 字符)
+        max_results: 返回结果数量 (1-10, 默认 5)
+    Returns:
+        搜索结果 (Markdown 格式)
+    """
     query = (query or "").strip()
     if not query:
         return "[web_search] query 为空, 请提供具体的运维/技术问题"
@@ -126,8 +119,3 @@ def web_search(query: str, max_results: int = 5) -> str:
         return f"[web_search] 未找到与 '{query}' 相关的结果, 请尝试换关键词"
 
     return format_results(results, provider=provider)
-
-
-if __name__ == "__main__":
-    print("[mcp] websearch_server starting on http://0.0.0.0:8006/mcp ...")
-    mcp.run(transport="streamable-http", host="0.0.0.0", port=8006)

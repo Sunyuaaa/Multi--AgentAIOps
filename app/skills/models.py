@@ -1,4 +1,8 @@
 """Skill 数据模型.
+定义skill的各种属性，包括技能名称、展示名称、描述、触发关键字、允许的工具列表、风险等级、执行上下文模式等，同时提供字段验证和格式化方法，确保技能数据的正确性和一致性。
+
+基于Pydantic定义 AI 智能体里的技能 Skill 结构化模型，专门用来解析项目内SKILL.md技能配置文件，统一规范技能属性、校
+验格式、对外提供路由展示文本，是技能调度、工具权限、任务执行模式的基础数据载体。
 
 每个 Skill 由一个 SKILL.md 文件描述, 格式为 YAML frontmatter + Markdown body:
 
@@ -84,13 +88,17 @@ class Skill(BaseModel):
 
     @field_validator("name")
     @classmethod
+    #格式不对直接报错拦截。
     def _name_snake_case(cls, v: str) -> str:
         if not v or not v.replace("_", "").isalnum():
             raise ValueError(f"skill name 必须是 snake_case (仅字母数字下划线): {v!r}")
         return v.lower()
 
     def to_router_card(self) -> str:
-        """生成给 Skill Router LLM 看的菜单条目 (Markdown)."""
+        """生成给 Skill Router LLM 看的菜单条目 (Markdown).
+        把当前技能的标识名、展示名、适用场景、触发关键词，整理成规整文本，供给路由大模型
+        读取，方便 AI 判断该匹配哪个技能处理用户问题。
+        """
         triggers = ", ".join(self.triggers) if self.triggers else "(无)"
         return (
             f"- **{self.name}** — {self.display_name}\n"

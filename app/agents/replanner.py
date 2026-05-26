@@ -1,5 +1,14 @@
 """Replanner 节点: 评估进度, 决定继续 or 出报告.
 
+
+Harness 预判
+├─ fast_path → 跳过 LLM，继续
+├─ force_report → 跳过 LLM，强制结束
+└─ allow_llm → 调 LLM
+      ├─ reroute (合法) → 切 Skill，回 Planner
+      ├─ reroute (被拒) → 忽略，走下面
+      ├─ finished → 生成报告，结束
+      └─ not finished → 更新计划，继续执行
 设计要点:
   - 用 with_structured_output(Act) 强制 LLM 返回 Plan 或 Response (二选一)
   - 三层防死循环:
@@ -43,7 +52,7 @@ def _last_step_failed(past_steps: list[tuple[str, str]]) -> bool:
     head = (result or "")[:50]
     return head.startswith("[执行失败") or head.startswith("[超过最大步数")
 
-
+#生成报告： 诊断流程结束后，汇总所有步骤执行记录，精加工生成规范故障诊断报告，附带时间戳格式化，多级降级兜底保障输出。
 async def _synthesize_final_report(
     user_input: str,
     past_steps: list[tuple[str, str]],
@@ -116,6 +125,9 @@ def _ensure_report_time(report: str, current_time: str) -> str:
     return f"# 故障诊断报告\n{line}\n\n{report}"
 
 
+
+#为重规划器的提示词组装技能路由上下文素材，汇总当前在用技能、可切换备选技能、历史尝试技能三类信息，给大模型
+# 完整参考依据，辅助判断是否需要更换诊断技能、以及可选切换方向。
 def _build_skill_context(
     selected_skill: str,
     tried_skills: list[TriedSkill],
@@ -156,7 +168,8 @@ def _build_skill_context(
         tried_skills_text,
     )
 
-
+#对大模型提出的技能重路由切换建议做硬性规则校验，拦截不合理跳转行为，规避循环
+#切换、无效切换、非法技能切换，保证技能切换逻辑安全可控，仅全部条件达标才允许更换诊断技能。
 def _validate_reroute(
     state: PlanExecuteState,
     act: Act,
@@ -203,7 +216,8 @@ def _validate_reroute(
 
     return True, ""
 
-
+#决策中枢，每次执行完单步任务后触发。汇总全流程排查数据，依托模型与内置规则，判定继续排查、切换诊断技能、
+#直接收尾出报告三种走向，管控整体诊断进度、技能切换边界，兜底异常场景，保障故障排查闭环可控。
 async def replan_node(state: PlanExecuteState) -> PlanExecuteState:
     """Replanner 节点: 决定继续执行下一步, 或终止并给出报告."""
     user_input = state.get("input", "")
@@ -220,7 +234,11 @@ async def replan_node(state: PlanExecuteState) -> PlanExecuteState:
         f"iteration={iteration}, 剩余 {len(plan) - 1 if plan else 0} 步, "
         f"reroute_count={reroute_count}"
     )
-
+    """
+    判断能否走捷径
+    continue_fast_path	剩余步骤多、上一步没失败	省一次 LLM 调用，直接执行下一步
+    force_report	达到最大步数 / 检测到重复步骤	防止无限循环，强制出报告
+    """
     harness_decision = get_agent_harness().evaluate_replanner_pre_llm(state)
     if harness_decision.action == "continue_fast_path":
         next_plan = list(harness_decision.data.get("next_plan") or [])
@@ -250,6 +268,17 @@ async def replan_node(state: PlanExecuteState) -> PlanExecuteState:
             ],
         }
 
+    """把所有上下文信息喂给 LLM，让它做出"继续/切换/结束"的判断，同时用结构化输出保证返回格式可靠。
+    1. 组装上下文（给 LLM 看的信息）
+    2. 调 LLM
+        act = await ainvoke_structured(llm=llm, schema_cls=Act, ...)
+        结构化输出一个 Act 对象，LLM 决定三种动作之一：
+
+            继续执行 — 更新 plan，下一步
+            Reroute — 切换到新 Skill（需过 6 条校验）
+            报告 — 诊断结束，生成最终报告
+    
+    """
     # ===== 准备 reroute 相关上下文 =====
     current_skill_line, candidate_skills_text, tried_skills_text = _build_skill_context(
         selected_skill, tried_skills
@@ -404,6 +433,8 @@ async def replan_node(state: PlanExecuteState) -> PlanExecuteState:
         "transition_history": history,
     }
 
+#当 LLM 调用失败、超时、返回空内容时，用模板
+#把已有信息拼成一份简单报告。虽然质量不高，但至少不会让用户看到空白
 
 def _force_summary(
     user_input: str,

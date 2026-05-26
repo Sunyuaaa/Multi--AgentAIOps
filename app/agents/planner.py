@@ -1,5 +1,16 @@
 """Planner 节点: 把用户问题拆解为多步诊断计划.
 
+：Planner 不是拿到全量 SOP，而是只拿到当前 Skill 的 Playbook。比如主机资源诊断的 Playbook：
+
+
+## 推荐排查步骤
+1. 使用 get_local_cpu_memory 查看 CPU 和内存使用率
+2. 使用 get_local_disk_usage 查看磁盘使用情况
+3. 汇总诊断结论
+LLM 基于这个 Playbook 生成具体步骤。这就是为什么 Planner prompt tokens 
+从 9098 降到 575——只加载相关 SOP，不是全量。
+
+
 设计要点:
   - 使用 with_structured_output(Plan) 强制 LLM 返回 Pydantic 对象
     → 不用解析 JSON 字符串, 不会因为 LLM 格式错误而 crash
@@ -25,7 +36,13 @@ from app.skills import get_skill_registry
 
 
 async def plan_node(state: PlanExecuteState) -> PlanExecuteState:
-    """Planner 节点: 输入 state.input + state.selected_skill, 输出 state.plan."""
+    """Planner 节点: 输入 state.input + state.selected_skill, 输出 state.plan.
+      流程:
+      1. 从 SkillRegistry 取 Skill 的 Playbook
+      2. 构建 prompt (注入 Playbook)
+      3. 调 LLM 生成 Plan
+      4. 失败 → fallback 计划
+    """
     user_input = state["input"]
     skill_name = state.get("selected_skill", "")
 
@@ -42,7 +59,8 @@ async def plan_node(state: PlanExecuteState) -> PlanExecuteState:
         logger.info(
             f"[Planner] 开始拆分任务 (skill={skill.name}): {user_input[:100]}..."
         )
-
+    
+    # ---- 构建 prompt ----
     harness = get_agent_harness()
     planner_model = harness.planner_model()
     llm = get_chat_llm(model=planner_model, temperature=0, timeout=30, max_retries=1)
@@ -52,7 +70,7 @@ async def plan_node(state: PlanExecuteState) -> PlanExecuteState:
         skill_display_name=skill.display_name,
         skill_playbook=skill.playbook,
     )
-
+    # ---- 调 LLM ----
     try:
         plan = await ainvoke_structured(
             llm=llm,
@@ -71,6 +89,7 @@ async def plan_node(state: PlanExecuteState) -> PlanExecuteState:
             "transition_history": [make_transition("planner", PLANNER_LLM_FAILED, detail)],
         }
 
+     # ---- 空 plan 兜底 ----
     if not plan.steps:
         logger.warning("[Planner] LLM 返回空 steps, 使用 fallback")
         logger.warning(f"[transition] node=planner reason={PLANNER_EMPTY_STEPS}")
@@ -81,6 +100,7 @@ async def plan_node(state: PlanExecuteState) -> PlanExecuteState:
             "transition_history": [make_transition("planner", PLANNER_EMPTY_STEPS, "LLM 返回空 steps")],
         }
 
+     # ---- 正常返回 ----
     logger.info(f"[Planner] 已生成 {len(plan.steps)} 步计划 (skill={skill.name}):")
     for i, step in enumerate(plan.steps, 1):
         logger.info(f"  Step {i}: {step}")

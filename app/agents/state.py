@@ -53,16 +53,15 @@ class PlanExecuteState(TypedDict, total=False):
     skill_reason: str
     plan: List[str]
     past_steps: Annotated[List[Tuple[str, str]], operator.add]
-    response: str
+    response: str  #graph.py 的 should_end() 函数检查 response 是否非空来决定是否终止
     iteration: int
     permission_mode: str
     transition_history: Annotated[List[StateTransition], operator.add]
     # ===== Skill reroute (Supervisor + Handoff 保守版) =====
     # 参考: LangGraph Supervisor + Handoff + NeurIPS 2025 failure memory
     reroute_count: int                                     # 已触发的 reroute 次数
-    tried_skills: Annotated[List[TriedSkill], operator.add]  # 已试过的 skill + 被拒原因
-    pending_reroute: bool                                  # 临时标记: replanner 本轮决定 reroute, 带回 Planner
-
+    tried_skills: Annotated[List[TriedSkill], operator.add]  # 已试过的 skill + 被拒原因，即黑名单
+    pending_reroute: bool  # Replanner 发现方向不对时，设为 True  graph.py 检测到这个标记后，路由回 Planner 而不是 Executor  Planner 处理完后清除这个标记（设为 False）
 
 # ============================================================
 # Planner 的结构化输出

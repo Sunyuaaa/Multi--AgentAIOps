@@ -27,12 +27,8 @@ data/redis/
 data/minio/
 data/etcd/
 
-# Node / open-webSearch
+# Node
 node_modules/
-open-webSearch-main/node_modules/
-open-webSearch-main/build/
-open-webSearch-main/dist/
-open-webSearch-main/*.log
 
 # IDE / OS
 .vscode/

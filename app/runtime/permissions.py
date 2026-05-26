@@ -7,6 +7,12 @@
 每次决策返回 PermissionDecision { behavior, reason_type, reason }:
   - allow:  正常调用
   - deny:   拒绝调用
+拒绝的几种原因
+    工具不在当前技能许可范围内
+    只读模式里想用修改类工具
+    属于高危风险工具
+    没开通权限就想用发通知工具
+    校验全部没问题就正常放行
 
 设计原则:
   - 硬墙优先: Skill allowed_tools 不在 → 立刻 deny (不受 mode 影响)

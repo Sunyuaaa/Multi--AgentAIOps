@@ -3,6 +3,20 @@
 职责: 在 Executor 调用 LLM 前, 把全量工具收窄成"当前 Skill 在当前 Mode 下能用的工具",
 并产出每个工具的 PermissionDecision (allow/ask/deny + reason_type) 给 tool_runner 使用.
 
+工具准入风控过滤器，执行于大模型推理之前，负责按技能规则、权限模式筛选可用工具
+，生成调用权限判定结果，构建三层安全防线，管控工具调用边界，
+三层防御架构
+技能白名单硬拦截：只放行当前技能预设许可工具
+运行模式权限约束：区分普通 / 只读模式收紧调用权限
+风险黑名单兜底防护：拦截高危、破坏性、消息推送类工具
+
+权限规则
+allow：直接调用，无需额外审核
+ask：调用前发起审批确认
+deny：彻底禁用，不展示给大模型
+输出作用
+可供大模型识别绑定的工具列表
+
 设计原则 (§1 cc-haha 借鉴):
   - 三层防御: Skill allowlist (硬墙) → Mode 限制 → Guardrails 黑名单
   - 决策可解释: 每个工具都生成 PermissionDecision, 失败时带 reason_type
@@ -100,7 +114,7 @@ def filter_tools_for_skill(
         return [], {}
 
     # ---- Step 1: 组装 Skill 可见工具集 ----
-    # 策略 (2026-05-02): 除 Skill allowed_tools 外, 把所有 "只读工具" 也纳入候选,
+    # 策略 : 除 Skill allowed_tools 外, 把所有 "只读工具" 也纳入候选,
     # 目的是避免 Skill 漏配某个查询工具导致诊断时无法获取真实数据.
     # 写/通知/高危工具仍然必须显式列在 allowed_tools 里才能出现.
     available_names = {tool.name for tool in tools}

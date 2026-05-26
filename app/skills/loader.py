@@ -1,4 +1,17 @@
 """SKILL.md 解析器.
+load_skill_from_file：
+
+读 SKILL.md 文件
+用正则提取 YAML frontmatter（--- 之间的部分）
+用 yaml.safe_load 解析成字典
+body 部分（frontmatter 之后）作为 playbook
+构造 Skill 对象
+
+作用：
+专门读取技能文档，拆分头部配置和正文内容，最终转换成程序能用的 Skill 对象。
+把手写的 markdown 技能文档，转为程序可读取调
+用的结构化数据，供后续技能路由、权限判断、任务执行使用。
+
 
 格式: YAML frontmatter + Markdown body.
   - 文件以 `---` 开头

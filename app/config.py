@@ -137,8 +137,6 @@ class Settings(BaseSettings):
     # 本机诊断 MCP (都是真实数据源)
     mcp_system_transport: str = Field(default="streamable-http", description="本机系统 MCP 传输")
     mcp_system_url: str = Field(default="http://localhost:8005/mcp", description="本机系统 MCP URL (psutil)")
-    mcp_websearch_transport: str = Field(default="streamable-http", description="联网搜索 MCP 传输")
-    mcp_websearch_url: str = Field(default="http://localhost:8006/mcp", description="联网搜索 MCP URL")
     mcp_winlog_transport: str = Field(default="streamable-http", description="Windows 事件日志 MCP 传输")
     mcp_winlog_url: str = Field(default="http://localhost:8008/mcp", description="Windows 事件日志 MCP URL")
     mcp_network_transport: str = Field(default="streamable-http", description="网络诊断 MCP 传输")
@@ -236,26 +234,14 @@ class Settings(BaseSettings):
     harness_budget_warn_ratio: float = Field(default=0.8, description="达到预算比例后输出 warning 事件")
 
     # ==================== 联网搜索 ====================
-    # provider 可选: open_websearch (本地 daemon, 无 API Key) / mock
+    # provider 可选: tavily (推荐, 需 API Key) / ddgs (DuckDuckGo) / mock
     web_search_provider: str = Field(
-        default="open_websearch",
-        description="联网搜索 provider: open_websearch / mock",
+        default="tavily",
+        description="联网搜索 provider: tavily / ddgs / mock",
     )
-    open_websearch_base_url: str = Field(
-        default="http://127.0.0.1:3210",
-        description="open-webSearch 本地 daemon 地址",
-    )
-    open_websearch_engine: str = Field(
-        default="bing",
-        description="open-webSearch 默认搜索引擎, 如 bing / baidu / duckduckgo / startpage",
-    )
-    open_websearch_search_mode: str = Field(
-        default="auto",
-        description="open-webSearch 搜索模式: request / auto / playwright",
-    )
-    open_websearch_timeout_sec: float = Field(
-        default=15.0,
-        description="open-webSearch HTTP 调用超时秒数",
+    tavily_api_key: str = Field(
+        default="",
+        description="Tavily 搜索 API Key (申请地址: https://tavily.com)",
     )
 
     # ==================== Docker 管理 ====================
@@ -362,10 +348,6 @@ class Settings(BaseSettings):
             "system": {
                 "transport": self.mcp_system_transport,
                 "url": self.mcp_system_url,
-            },
-            "websearch": {
-                "transport": self.mcp_websearch_transport,
-                "url": self.mcp_websearch_url,
             },
             "winlog": {
                 "transport": self.mcp_winlog_transport,

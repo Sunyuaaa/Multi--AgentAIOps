@@ -1,3 +1,18 @@
+    """用户输入"Redis 内存 98%"，Router 需要判断：这是运维问题吗？如果是，该用哪个 Skill？
+
+双重兜底：
+
+LLM 正常返回 → 用 LLM 的结果
+LLM 失败 → 关键词规则兜底
+关键词也匹配不上 → generic_oncall
+为什么需要关键词兜底？ LLM 可能超时、限流、返回格式错误。如果 Router 挂了，整个
+诊断流程就断了。关键词规则虽然粗糙，但 100% 可靠。
+
+    Returns:
+        _type_: _description_
+    """
+
+
 from __future__ import annotations
 
 from loguru import logger
@@ -86,6 +101,17 @@ def _build_router_fallback_result(user_input: str) -> PlanExecuteState:
         "selected_skill": GENERIC_SKILL_NAME,
         "skill_reason": "Router LLM 调用失败后, 规则兜底放行到 generic_oncall",
     }
+
+    """
+        接收状态 → 读取输入&技能列表
+        ├─ 无技能 → 直接返回空技能
+        ├─ 只有兜底技能 → 直接选用通用诊断
+        └─ 正常技能池 → 初始化路由LLM
+            ├─ LLM调用异常 → 关键词规则兜底判定
+            ├─ LLM判定非故障 → 终止诊断，返回提示
+            ├─ LLM选非法技能 → 降级通用技能
+            └─ 合法技能 → 正常路由分发
+    """
 
 
 async def skill_router_node(state: PlanExecuteState) -> PlanExecuteState:

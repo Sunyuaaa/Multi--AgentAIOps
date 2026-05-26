@@ -1,4 +1,6 @@
-"""§6 cc-haha 借鉴: 状态转换原因枚举 (Transition Reasons).
+""" 状态转换原因枚举 (Transition Reasons).
+：把零散的流程跳转变成可统计、可检索、可可视化的结构化数据，快
+速定位出错环节，清晰还原任务完整执行路径。
 
 每个 LangGraph 节点的"正常出口 + 异常兜底"都用这里的常量打日志 + 写 state.transition_history.
 日志格式 (在节点里手动打): [transition] node=replanner reason=replanner_max_steps_force detail=已达 8 步
@@ -7,10 +9,13 @@
   - 把"为什么走到这条出口"从藏在日志正文升级成结构化字段
   - 5-6 条兜底分支不再都进同一个 _force_summary 出口, 排障一眼定位
   - 前端用 transition_history 渲染时间线, 演示可观测性
-  - 未来加 cc-haha 那样的真正恢复策略 (collapse/compact/escalate) 只是加常量
-
-参考:
-  cc-haha docs/agent/03-agent-framework.md:524-545 transitionReasons 枚举
+  
+  把零散的流程跳转变成可统计、可检索、可可视化的结构化数据，快速定位
+  出错环节，清晰还原任务完整执行路径。
+  
+  每个节点执行完后，用 make_transition("replanner", REPLANNER_CONTINUE, "还有 2 步要执行") 记录
+  一条转换记录，写入 state.transition_history，方便前端展示诊断时间线。
+  
 """
 
 from __future__ import annotations

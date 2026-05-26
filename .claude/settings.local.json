@@ -34,7 +34,6 @@
       "Bash(.venv/Scripts/python.exe mcp_servers/network_server.py)",
       "Bash(.venv/Scripts/python.exe mcp_servers/winlog_server.py)",
       "Bash(.venv/Scripts/python.exe mcp_servers/docker_server.py)",
-      "Bash(.venv/Scripts/python.exe mcp_servers/websearch_server.py)",
       "Bash(.venv/Scripts/python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 9900 --reload --reload-dir app)",
       "Bash(curl -s http://127.0.0.1:9900/api/v1/health/ready)",
       "Bash(tasklist //FI \"PID eq 26960\")",
@@ -43,7 +42,12 @@
       "Bash(curl -s http://127.0.0.1:9900/ -o /dev/null -w \"%{http_code}\")",
       "Bash(taskkill //PID 26960 //F)",
       "Bash(taskkill /PID 26960 /F)",
-      "Bash(.venv/Scripts/python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 9900)"
+      "Bash(.venv/Scripts/python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 9900)",
+      "Bash(find \"d:/Learning/project\" -name \"hybrid_retriever.py\" -type f 2>/dev/null | head -5)",
+      "Read(//d/Learning/project/**)",
+      "Bash(python3 -c ' *)",
+      "Read(//c/Users/yu/AppData/Local/Temp/**)",
+      "Bash(echo \"exit: $?\")"
     ]
   }
 }

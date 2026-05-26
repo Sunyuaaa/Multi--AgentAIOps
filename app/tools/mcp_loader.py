@@ -23,18 +23,20 @@ from app.tools.system_tool import (
     list_top_processes,
 )
 from app.tools.time_tool import get_current_time
+from app.tools.web_search_tool import web_search
 
 
 def get_local_tools() -> List[BaseTool]:
     """返回所有本地 @tool 工具.
 
-    注: web_search 仍由 MCP server (mcp_servers/websearch_server.py) 提供.
+    web_search 本地实现直接调 Tavily API, 不再依赖 MCP websearch_server 进程.
     本机系统诊断工具 (get_local_*) 同时提供本地实现和 MCP 实现, 本地优先
     (见 get_all_tools 的同名去重逻辑), 目的是让 Agent 在 MCP system_server
     没跑起来时仍能诊断本机.
     """
     return [
         search_knowledge_base,
+        web_search,
         get_current_time,
         get_local_system_overview,
         get_local_cpu_memory,

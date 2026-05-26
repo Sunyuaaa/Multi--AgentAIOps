@@ -159,7 +159,7 @@ TOOL_META: Dict[str, ToolMeta] = {
         search_hint="windows event log 蓝屏 崩溃",
     ),
 
-    # ===== 联网搜索 (websearch_server.py) =====
+    # ===== 联网搜索 (web_search_tool.py) =====
     "web_search": ToolMeta(
         read_only=True,
         # 注意: 不并发. 外部搜索/本地 daemon 都应避免被 LLM 批量打爆.

@@ -15,7 +15,11 @@
 **一句话总结**：Skill-first + Plan-Execute-Replan 模式的多智能体诊断系统，Hybrid RAG 检索，MCP 工具协议接入，三层权限防御。
 
 ---
+知识库上传和删除需要请求头：
 
+```http
+X-KB-Admin-Token: your-admin-token
+```
 ## 二、架构全景图
 
 ```
@@ -30,9 +34,9 @@
 │   SkillRouter → Planner → Executor → Replanner                  │
 │                  ↻ (pending_reroute 循环)                        │
 ├───────────────────────┬─────────────────────────────────────────┤
-│    RAG 检索层          │          MCP 工具层                     │
+│    RAG 检索层          │          工具层 (本地 + MCP)            │
 │    BM25 + Vector       │    system / network / docker            │
-│    + Reranker          │    + knowledge_tool + websearch         │
+│    + Reranker          │    + knowledge / web_search / time      │
 ├───────────────────────┴─────────────────────────────────────────┤
 │                   运行时控制面 (Runtime)                         │
 │   AgentHarness (prompt/模型/策略)  tool_runner (并行执行)        │
@@ -723,7 +727,7 @@ risk_level: low
 
 **重要度**：★★★
 
-**职责**：调用 open-webSearch 本地 daemon 做联网搜索。
+**职责**：调用 Tavily API 做联网搜索，支持多种 provider 切换。
 
 ---
 
@@ -879,7 +883,7 @@ risk_level: low
 
 ---
 
-#### 54-58. `mcp_servers/*.py` — MCP 工具服务
+#### 54-57. `mcp_servers/*.py` — MCP 工具服务
 
 **重要度**：★
 
@@ -887,7 +891,6 @@ risk_level: low
 - `system_server.py`：本机系统信息（psutil）
 - `network_server.py`：网络诊断（ping/traceroute/dns）
 - `docker_server.py`：Docker 容器管理
-- `websearch_server.py`：联网搜索
 - `winlog_server.py`：Windows 事件日志
 
 **职责**：独立的 MCP Server 进程，通过 HTTP 提供工具调用接口。
@@ -1021,10 +1024,10 @@ app/core/structured.py ★★★ | 职责：结构化输出辅助
 封装 with_structured_output() 调用，统一错误处理。ainvoke_structured() 是异步版本，被 planner/replanner/skill_router 调用。处理 Pydantic schema 注入、JSON 解析失败等异常。
 
 app/core/mcp_client.py ★★★ | 职责：MCP 客户端管理
-管理多个 MCP Server 的连接（system / network / docker / websearch / winlog）。connect() 从 config.mcp_servers 加载所有 Server，转为 LangChain Tool。close() 断开所有连接。fail_silently=True 时连接失败只 warning 不抛异常。
+管理多个 MCP Server 的连接（system / network / docker / winlog）。connect() 从 config.mcp_servers 加载所有 Server，转为 LangChain Tool。close() 断开所有连接。fail_silently=True 时连接失败只 warning 不抛异常。
 
 app/core/web_search.py ★★★ | 职责：联网搜索
-调用 open-webSearch 本地 daemon 做联网搜索。支持 bing / baidu / duckduckgo 等搜索引擎。返回搜索结果列表，供 knowledge_tool 或 Agent 直接使用。
+调用 Tavily API 做联网搜索，支持 tavily / ddgs / mock 多种 provider。返回搜索结果列表，供 web_search_tool 或 Agent 直接使用。
 
 runtime/ — 运行时控制面
 app/runtime/agent_harness.py ★★★★★ | 职责：Agent 控制面
@@ -1141,9 +1144,6 @@ mcp_servers/network_server.py ★ | 职责：网络诊断 MCP Server
 
 mcp_servers/docker_server.py ★ | 职责：Docker 管理 MCP Server
 提供容器列表 / 日志 / 重启 / 停止等 Docker 管理工具。
-
-mcp_servers/websearch_server.py ★ | 职责：联网搜索 MCP Server
-调用 open-webSearch 提供联网搜索能力。
 
 mcp_servers/winlog_server.py ★ | 职责：Windows 事件日志 MCP Server
 提供 Windows 事件日志查询工具。

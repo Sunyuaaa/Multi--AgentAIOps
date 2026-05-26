@@ -3,7 +3,7 @@
 替代 langchain.agents.create_agent, 因为后者默认串行执行 tool_calls.
 保持与 create_agent 相同的对外契约: ainvoke({"messages": [...]}) -> {"messages": [...]}
 
-设计要点 (§3 cc-haha 借鉴):
+设计要点 :
   - 一次 LLM round 可能产生多个 tool_calls (并行查询 metrics+logs+rag 等)
   - 用 ToolMeta.concurrency_safe 把 tool_calls 切成"批": 相邻的 safe call 合一批 gather()
   - 顺序仍然受保护: 写工具会切批, 写之前的读全并行, 写之后的读再开新一批
@@ -11,9 +11,25 @@
   - max_result_chars 自动截断, 防止 20KB 日志直接喂回 LLM 导致 context 爆炸
   - max_iters 硬上限, 防止 LLM 死循环调用工具
 
-参考:
-  cc-haha src/services/tools/toolOrchestration.ts:partitionToolCalls
-  CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY (cc-haha 默认 10, 这里取 6 更保守)
+
+
+LangChain 默认的 Agent 执行器是串行的——LLM 返回 5 个 tool_calls,它一个一个调。如果每个工具要 200ms，
+5 个就是 1 秒。但其中 4 个是只读的（查 CPU、查内存、查磁盘、查日志），它们互不依赖，完全可以并行。
+
+核心算法 — 切批(partitio)  即分组算法: 把一串工具调用切成多批, 每批要么全 safe (并行), 要么单工具 (串行).
+
+
+LLM 返回: [read, read, read, write, read, read]
+                    ↓ partition_tool_calls()
+[(safe, [read, read, read]), (unsafe, [write]), (safe, [read, read])]
+                    ↓
+   asyncio.gather()   串行执行   asyncio.gather()
+   (0.22s)            (0.2s)     (0.15s)
+   总计: ~0.57s  vs  串行: ~1.06s  → 加速 1.88x (5个read的场景加速 4.88x)
+为什么需要异常隔离？ 并行执行时,一个工具失败不能影响其他工具。_safe_invoke_tool 捕获所有异常，把
+错误信息转成字符串返回给 LLM，不让 asyncio.gather 整批挂掉。
+
+
 """
 
 from __future__ import annotations
@@ -35,11 +51,11 @@ from app.tools.meta import get_meta
 # 常量
 # ============================================================
 DEFAULT_MAX_ITERS = 6      # LLM <-> tool 往返上限 (防死循环)
-DEFAULT_MAX_PARALLEL = 6   # 单批并发上限 (cc-haha 默认 10, OnCall 保守取 6)
+DEFAULT_MAX_PARALLEL = 6   # 单批并发上限 ( 保守取 6)并行太多可能导致：MCP Server 过载超时增加（所有请求共享网络带宽）结果太长撑爆 context
 
 
 # ============================================================
-# 工具调用规范化
+# 工具调用规范化 统一五花八门的工具调用格式，规整成固定字典格式，不合格直接丢弃
 # ============================================================
 def _normalize_tool_call(tc: Any) -> Optional[Dict[str, Any]]:
     """LangChain v1 中 tool_calls 既可能是 dict 也可能是 ToolCall TypedDict, 统一成 dict.
@@ -70,7 +86,7 @@ def _normalize_tool_call(tc: Any) -> Optional[Dict[str, Any]]:
 
 
 # ============================================================
-# 分批 (partition)
+# 分批 (partition)把一堆工具调用，自动分成并行批和串行单任务，保障运行安全
 # ============================================================
 def partition_tool_calls(
     tool_calls: Sequence[Dict[str, Any]],
@@ -79,7 +95,7 @@ def partition_tool_calls(
     """把 tool_calls 切成批, 每批要么全 concurrency_safe (并行), 要么单工具 (串行).
 
     规则:
-      - 相邻 safe 工具合并到同一批, 直到 batch 达到 max_parallel
+      - 相邻相邻相邻！！！！相邻 safe 工具合并到同一批, 直到 batch 达到 max_parallel
       - 遇到 unsafe 工具, 立即新开一批, 该批只放它自己 (并标记 is_safe=False)
       - 未在 TOOL_META 登记的工具 → get_meta() 返回保守默认 → concurrency_safe=False, 单批
 
@@ -90,6 +106,9 @@ def partition_tool_calls(
     Returns:
         [(is_safe, [tc, tc, ...]), (is_safe, [tc]), ...]
         is_safe=True 时调用方应 asyncio.gather; False 时应串行执行.
+        
+        
+    工具顺序 + 并发属性逐次分组，天然保证先后时序 遍历严格遵循原始调用顺序，不会打乱先后
     """
     batches: List[Tuple[bool, List[Dict[str, Any]]]] = []
     for tc in tool_calls:
@@ -131,7 +150,7 @@ async def _safe_invoke_tool(
     name = tool_call["name"]
     meta = get_meta(name)
     started = time.perf_counter()
-
+    #单个函数内部捕获异常，单个工具报错只自身标记失败，不向外抛出崩溃异常
     try:
         content = await _invoke_tool(tool, tool_call["args"])
     except Exception as exc:
@@ -140,7 +159,7 @@ async def _safe_invoke_tool(
 
     elapsed_ms = (time.perf_counter() - started) * 1000
 
-    # 结果截断 (cc-haha maxResultSizeChars 同款)
+    # 结果截断 拿到工具返回文本长度，超过预设最大字符限制就裁剪 结尾追加截断备注，告知原始长度与保留长度
     if meta.max_result_chars and len(content) > meta.max_result_chars:
         truncated_len = len(content)
         content = (
@@ -157,6 +176,8 @@ async def _safe_invoke_tool(
         f"elapsed={elapsed_ms:.0f}ms result_chars={len(content)}"
     )
     # 把工具调用事件旁路给 aiops_service, 前端"诊断监控"面板会实时展示.
+    # 异步事件推送，后端业务代码产生运行事件，实时推送给监控服务，前端实时刷新面板。
+    # 工具名称、耗时、读写类型、结果长度、运行成败。
     await emit_stream({
         "type": "tool_call",
         "name": name,
@@ -171,6 +192,12 @@ async def _safe_invoke_tool(
 
 # ============================================================
 # 主入口
+"""
+基于 LangChain 框架开发的异步并行式 ReAct 智能代理核心执行函数，作为智能体任务调
+度主入口，完整承载大模型对话思考、工具调用调度、权限安全管控、运行状态监控全业务流
+程，整体采用异步编程模式运行，能够高效处理人机交互与外部工具协作任务，同时兼顾运行
+稳定性、执行效率与可视化监控能力。
+"""
 # ============================================================
 async def run_parallel_agent(
     *,
@@ -371,6 +398,16 @@ async def run_parallel_agent(
                     tool_msgs.append(await _safe_invoke_tool(tools_by_name[tc["name"]], tc))
 
             messages.extend(tool_msgs)
+        """
+        ReAct 循环的 5 个步骤：
+
+        调 LLM：用 astream 流式调用，边生成边推 token 给前端。流式失败回退到 ainvoke。
+        token 统计：从 usage_metadata 提取 input/output tokens，推给前端做成本展示。
+        规范化 tool_calls：统一格式。
+        双层防御：Layer A 拦截 LLM "猜"的工具名，Layer B 检查权限决策。
+        分批执行：partition_tool_calls 切批，并行批用 asyncio.gather，串行批逐个执行。
+        """
+            
     else:
         logger.warning(
             f"[ParallelAgent] 达到 max_iters={max_iters}, 强制退出 loop. "

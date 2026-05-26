@@ -1,5 +1,9 @@
 """Executor 节点: 执行 plan[0], 用工具收集信息.
 
+过滤工具（当前 Skill 能用哪些）
+调 LLM + 工具执行当前步骤
+把结果追加到 past_steps
+
 设计要点:
   - 默认走 app.agents.parallel_agent.run_parallel_agent (§3 cc-haha 借鉴):
     单步内 read-only 工具按 ToolMeta.concurrency_safe 切批 asyncio.gather 并行,
@@ -43,6 +47,8 @@ from app.tools.mcp_loader import get_all_tools
 _agent_cache: Dict[Tuple[str, Tuple[str, ...], str, str], Any] = {}
 
 
+#根据技能 + 权限筛选可用工具，按配置区分并行 / 串行执行模式，复用缓存 Agent 实例，避免重复创建损耗性能。
+
 def _get_executor(
     selected_skill_name: str,
     perm_mode: PermissionMode,
@@ -55,14 +61,19 @@ def _get_executor(
 
     Skill / 工具列表 / runner mode / PermissionMode 变化时会自动重建.
     """
+     # 1. 过滤工具
     tools, decisions = filter_tools_for_skill(
         selected_skill_name, get_all_tools(), mode=perm_mode
     )
     tool_names = tuple(t.name for t in tools)
+    
+    # 2. 确定运行模式  并行/串行由 Harness.executor_parallel_enabled() 决定, 但也会缓存到 _agent_cache 里, 避免频繁切换模式时重复创建 Agent 实例.
     harness = get_agent_harness()
     runner_mode = "parallel" if harness.executor_parallel_enabled() else "serial"
     cache_key = (selected_skill_name or "", tool_names, runner_mode, perm_mode.value)
 
+    # 3. 缓存未命中执行 → _agent_cache作用缓存已创建的 Agent 实例，避免每步执行都重新创建
+    #Skill 不变、工具不变、模式不变 → 复用上次的 Agent，省一次初始化开销。
     if cache_key not in _agent_cache:
         logger.info(
             f"[Executor] 创建 Agent: skill={selected_skill_name or '(none)'} "
@@ -87,7 +98,7 @@ def _get_executor(
 
     return runner_mode, _agent_cache[cache_key], tools, decisions
 
-
+#逐条执行诊断计划步骤，兼容并行 / 串行执行，联动前端流式展示，加步数熔断与异常防护，执行结果存入历史记录。
 async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
     """Executor 节点: 执行 plan[0], 把结果加到 past_steps."""
     plan = state.get("plan", [])
@@ -95,7 +106,7 @@ async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
         logger.warning("[Executor] 计划为空, 跳过")
         return {}
 
-    current_step = plan[0]
+    current_step = plan[0]  #每步只执行计划的第一步。执行完后 Replanner 会更新 plan（去掉已完成的步骤）。
     iteration = state.get("iteration", 0) + 1
     total_steps = len(plan)
 
@@ -124,13 +135,15 @@ async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
                 make_transition("executor", EXECUTOR_MAX_STEPS, f"iteration={iteration}"),
             ],
         }
-
+     
+     # ---- 获取 executor ----
     selected_skill_name = state.get("selected_skill", "")
     perm_mode = parse_permission_mode(
         state.get("permission_mode") or harness.default_permission_mode()
     )
     runner_mode, executor, tools, decisions = _get_executor(selected_skill_name, perm_mode)
-
+    
+    # ---- 构建 task prompt ----
     task_prompt = harness.build_executor_task_prompt(
         plan=plan,
         step_index=iteration,
@@ -138,6 +151,7 @@ async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
         current_step=current_step,
     )
 
+     # ---- 执行 ----
     transition_reason = EXECUTOR_OK
     transition_detail = f"iter={iteration}/{total_steps}"
     try:
@@ -159,6 +173,8 @@ async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
         # 两条路径都返回 {"messages": [...]}, 取最后一条 AI 消息内容
         last_msg = result["messages"][-1]
         answer = last_msg.content if hasattr(last_msg, "content") else str(last_msg)
+    
+    #工具调用失败不抛异常，转成 [执行失败: ...] 字符串追加到 past_steps。Replanner 看到这个字符串就知道这步失败了。
     except Exception as e:
         logger.exception(f"[Executor] 工具调用失败: {e}")
         answer = f"[执行失败: {type(e).__name__}: {e}]"
@@ -170,7 +186,7 @@ async def execute_node(state: PlanExecuteState) -> PlanExecuteState:
     logger.info(f"[Executor] 完成: {preview}...")
 
     return {
-        "past_steps": [(current_step, answer)],
+        "past_steps": [(current_step, answer)], #LangGraph 的 operator.add 会把它追加到已有的 past_steps 后面。
         "iteration": iteration,
         "transition_history": [
             make_transition("executor", transition_reason, transition_detail),
